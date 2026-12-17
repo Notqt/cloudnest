@@ -42,11 +42,8 @@ import {
   scheduleMonthlyMemoryNotification,
 } from '../services/notificationService';
 import {
-  fetchSharedManifest,
+  fetchSharedManifestResult,
   generatePairCode,
-  getNtfySseUrl,
-  getNtfyTopicForCode,
-  getOrCreateDeviceId,
   mergeWithRemoteManifest,
   normalizePairInput,
   pushPhotoShard,
@@ -139,8 +136,31 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const applyingRemoteRef = useRef(false);
+  const uploadedShardRef = useRef<Map<string, number>>(new Map());
+  const syncMutexRef = useRef<Promise<unknown>>(Promise.resolve());
   const stateRef = useRef({ dates, photos, journals, settings });
   stateRef.current = { dates, photos, journals, settings };
+
+  const enqueueSync = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const next = syncMutexRef.current.then(task, task);
+    syncMutexRef.current = next.catch(() => {});
+    return next;
+  }, []);
+
+  const ensurePhotoShardsUploaded = useCallback(
+    async (code: string, items: PhotoMemory[]): Promise<void> => {
+      for (const p of items) {
+        if (!p.dataUrl) continue;
+        const ver = p.updatedAt || 1;
+        if (uploadedShardRef.current.get(p.id) === ver) continue;
+        const ok = await pushPhotoShard(code, p);
+        if (ok) {
+          uploadedShardRef.current.set(p.id, ver);
+        }
+      }
+    },
+    []
+  );
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -262,11 +282,18 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
       }
 
-      if (settings.pairCode) {
-        void pushPhotoShard(settings.pairCode, newPhoto);
-      }
-
       const localRes = await savePhotoLocallyToDevice(newPhoto);
+      if (settings.pairCode) {
+        void enqueueSync(async () => {
+          await ensurePhotoShardsUploaded(settings.pairCode!, [newPhoto]);
+          await pushSharedManifest(settings.pairCode!, {
+            ...stateRef.current,
+            photos: stateRef.current.photos.some((p) => p.id === newPhoto.id)
+              ? stateRef.current.photos
+              : [newPhoto, ...stateRef.current.photos],
+          });
+        });
+      }
       if (localRes.saved) {
         showToast(`Saved ${fileName} to ${localRes.folder}`);
       } else {
@@ -274,7 +301,7 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return newPhoto;
     },
-    [photos, settings.pairCode, showToast]
+    [enqueueSync, ensurePhotoShardsUploaded, photos, settings.pairCode, showToast]
   );
 
   const updatePhotoMemory = useCallback(
@@ -292,14 +319,18 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         })
       );
       if (target && patch.dataUrl) {
+        const updatedPhoto = target;
         if (settings.pairCode) {
-          void pushPhotoShard(settings.pairCode, target);
+          void enqueueSync(async () => {
+            await ensurePhotoShardsUploaded(settings.pairCode!, [updatedPhoto]);
+            await pushSharedManifest(settings.pairCode!, stateRef.current);
+          });
         }
-        void savePhotoLocallyToDevice(target);
+        void savePhotoLocallyToDevice(updatedPhoto);
       }
       return target;
     },
-    [settings.pairCode]
+    [enqueueSync, ensurePhotoShardsUploaded, settings.pairCode]
   );
 
   const deletePhotoMemory = useCallback((id: string) => {
@@ -362,15 +393,38 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   // --- Cross-Device Couple Pairing & Real-Time Sync ---
-  const pullAndMergePair = useCallback(
-    async (codeOverride?: string): Promise<boolean> => {
+  const pullAndMergeSnapshot = useCallback(
+    async (
+      codeOverride?: string
+    ): Promise<{
+      reachable: boolean;
+      merged: {
+        dates: DateEntry[];
+        journals: JournalEntry[];
+        photos: PhotoMemory[];
+        settings: CloudnestSettings;
+      };
+    }> => {
       const code = codeOverride || stateRef.current.settings.pairCode;
-      if (!code) return false;
-      const remote = await fetchSharedManifest(code);
-      if (!remote) return false;
+      const baseSnapshot = stateRef.current;
+      if (!code) {
+        return { reachable: false, merged: baseSnapshot };
+      }
 
-      const existingIds = new Set(stateRef.current.photos.map((p) => p.id));
-      const merged = await mergeWithRemoteManifest(code, stateRef.current, remote);
+      const fetchRes = await fetchSharedManifestResult(code);
+      if (!fetchRes.reachable) {
+        return { reachable: false, merged: baseSnapshot };
+      }
+      if (!fetchRes.found || !fetchRes.manifest) {
+        return { reachable: true, merged: baseSnapshot };
+      }
+
+      const existingIds = new Set(baseSnapshot.photos.map((p) => p.id));
+      const merged = await mergeWithRemoteManifest(code, baseSnapshot, fetchRes.manifest);
+      const mergedSettings: CloudnestSettings = {
+        ...baseSnapshot.settings,
+        ...merged.settingsPatch,
+      };
       applyingRemoteRef.current = true;
       try {
         if (merged.changed) {
@@ -383,13 +437,22 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
           }
         }
-        setSettings((prev) => ({ ...prev, ...merged.settingsPatch }));
+        setSettings(mergedSettings);
       } finally {
         setTimeout(() => {
           applyingRemoteRef.current = false;
         }, 120);
       }
-      return true;
+
+      return {
+        reachable: true,
+        merged: {
+          dates: merged.dates,
+          journals: merged.journals,
+          photos: merged.photos,
+          settings: mergedSettings,
+        },
+      };
     },
     []
   );
@@ -399,51 +462,54 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!code) return false;
     setIsSyncingPair(true);
     try {
-      await pullAndMergePair(code);
-      for (const p of stateRef.current.photos) {
-        await pushPhotoShard(code, p);
-      }
-      const ok = await pushSharedManifest(code, stateRef.current, true);
-      if (ok) {
-        applyingRemoteRef.current = true;
-        setSettings((prev) => ({ ...prev, pairLastSyncedAt: Date.now() }));
-        setTimeout(() => {
-          applyingRemoteRef.current = false;
-        }, 120);
-      }
-      return ok;
+      return await enqueueSync(async () => {
+        const pull = await pullAndMergeSnapshot(code);
+        if (!pull.reachable) return false;
+        await ensurePhotoShardsUploaded(code, pull.merged.photos);
+        const ok = await pushSharedManifest(code, pull.merged);
+        if (ok) {
+          applyingRemoteRef.current = true;
+          setSettings((prev) => ({ ...prev, pairLastSyncedAt: Date.now() }));
+          setTimeout(() => {
+            applyingRemoteRef.current = false;
+          }, 120);
+        }
+        return ok;
+      });
     } finally {
       setIsSyncingPair(false);
     }
-  }, [pullAndMergePair]);
+  }, [enqueueSync, ensurePhotoShardsUploaded, pullAndMergeSnapshot]);
 
   const createCouplePair = useCallback(async (): Promise<string> => {
     const code = generatePairCode();
     setIsSyncingPair(true);
     try {
-      const now = Date.now();
-      const nextSettings: CloudnestSettings = {
-        ...stateRef.current.settings,
-        pairCode: code,
-        pairJoinedAt: now,
-        sharedUpdatedAt: stateRef.current.settings.sharedUpdatedAt || now,
-      };
-      applyingRemoteRef.current = true;
-      setSettings(nextSettings);
-      setTimeout(() => {
-        applyingRemoteRef.current = false;
-      }, 120);
+      return await enqueueSync(async () => {
+        uploadedShardRef.current.clear();
+        const now = Date.now();
+        const nextSettings: CloudnestSettings = {
+          ...stateRef.current.settings,
+          pairCode: code,
+          pairJoinedAt: now,
+          sharedUpdatedAt: stateRef.current.settings.sharedUpdatedAt || now,
+        };
+        const snapshot = { ...stateRef.current, settings: nextSettings };
+        applyingRemoteRef.current = true;
+        setSettings(nextSettings);
+        setTimeout(() => {
+          applyingRemoteRef.current = false;
+        }, 120);
 
-      for (const p of stateRef.current.photos) {
-        await pushPhotoShard(code, p);
-      }
-      await pushSharedManifest(code, { ...stateRef.current, settings: nextSettings }, false);
-      showToast(`Paired! Share code ${code}`);
-      return code;
+        await ensurePhotoShardsUploaded(code, snapshot.photos);
+        await pushSharedManifest(code, snapshot);
+        showToast(`Paired! Share code ${code}`);
+        return code;
+      });
     } finally {
       setIsSyncingPair(false);
     }
-  }, [showToast]);
+  }, [enqueueSync, ensurePhotoShardsUploaded, showToast]);
 
   const joinCouplePair = useCallback(
     async (rawCodeOrLink: string): Promise<boolean> => {
@@ -454,70 +520,79 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       setIsSyncingPair(true);
       try {
-        const remote = await fetchSharedManifest(code);
-        const now = Date.now();
-        const baseSettings: CloudnestSettings = {
-          ...stateRef.current.settings,
-          pairCode: code,
-          pairJoinedAt: now,
-        };
-        if (remote) {
-          const existingIds = new Set(stateRef.current.photos.map((p) => p.id));
-          const merged = await mergeWithRemoteManifest(
-            code,
-            { ...stateRef.current, settings: baseSettings },
-            remote
-          );
-          applyingRemoteRef.current = true;
-          setDates(merged.dates);
-          setJournals(merged.journals);
-          setPhotos(merged.photos);
-          for (const p of merged.photos) {
-            if (!existingIds.has(p.id)) {
-              void savePhotoLocallyToDevice(p);
-            }
-          }
-          setSettings({ ...baseSettings, ...merged.settingsPatch });
-          setTimeout(() => {
-            applyingRemoteRef.current = false;
-          }, 150);
-          // Also push local additions if this phone already had items
-          if (stateRef.current.dates.length > 0 || stateRef.current.journals.length > 0) {
-            for (const p of stateRef.current.photos) {
-              await pushPhotoShard(code, p);
-            }
-            await pushSharedManifest(
+        return await enqueueSync(async () => {
+          uploadedShardRef.current.clear();
+          const fetchRes = await fetchSharedManifestResult(code);
+          const now = Date.now();
+          const baseSettings: CloudnestSettings = {
+            ...stateRef.current.settings,
+            pairCode: code,
+            pairJoinedAt: now,
+          };
+
+          if (fetchRes.manifest) {
+            const existingIds = new Set(stateRef.current.photos.map((p) => p.id));
+            const merged = await mergeWithRemoteManifest(
               code,
-              {
+              { ...stateRef.current, settings: baseSettings },
+              fetchRes.manifest
+            );
+            const nextSettings = { ...baseSettings, ...merged.settingsPatch };
+            applyingRemoteRef.current = true;
+            setDates(merged.dates);
+            setJournals(merged.journals);
+            setPhotos(merged.photos);
+            for (const p of merged.photos) {
+              if (!existingIds.has(p.id)) {
+                void savePhotoLocallyToDevice(p);
+              }
+            }
+            setSettings(nextSettings);
+            setTimeout(() => {
+              applyingRemoteRef.current = false;
+            }, 150);
+
+            if (
+              stateRef.current.dates.length > 0 ||
+              stateRef.current.journals.length > 0 ||
+              stateRef.current.photos.length > 0
+            ) {
+              await ensurePhotoShardsUploaded(code, merged.photos);
+              await pushSharedManifest(code, {
                 dates: merged.dates,
                 journals: merged.journals,
                 photos: merged.photos,
-                settings: { ...baseSettings, ...merged.settingsPatch },
-              },
-              true
-            );
+                settings: nextSettings,
+              });
+            }
+            showToast(`Joined shared Nest (${code})!`);
+            return true;
           }
-          showToast(`Joined shared Nest (${code})!`);
-          return true;
-        }
 
-        // Room doesn't exist yet -> initialize it with this code so both partners can sync
-        applyingRemoteRef.current = true;
-        setSettings(baseSettings);
-        setTimeout(() => {
-          applyingRemoteRef.current = false;
-        }, 120);
-        await pushSharedManifest(code, { ...stateRef.current, settings: baseSettings }, false);
-        showToast(`Connected room ${code}!`);
-        return true;
+          const initSnapshot = { ...stateRef.current, settings: baseSettings };
+          applyingRemoteRef.current = true;
+          setSettings(baseSettings);
+          setTimeout(() => {
+            applyingRemoteRef.current = false;
+          }, 120);
+          await ensurePhotoShardsUploaded(code, initSnapshot.photos);
+          await pushSharedManifest(code, initSnapshot);
+          showToast(
+            fetchRes.reachable
+              ? `Connected room ${code}!`
+              : `Saved room ${code} — tap Sync Now once online.`
+          );
+          return true;
+        });
       } finally {
         setIsSyncingPair(false);
       }
     },
-    [showToast]
+    [enqueueSync, ensurePhotoShardsUploaded, showToast]
   );
 
   const leaveCouplePair = useCallback(() => {
+    uploadedShardRef.current.clear();
     setSettings((prev) => ({
       ...prev,
       pairCode: undefined,
@@ -527,20 +602,25 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     showToast('Unpaired from shared Nest.');
   }, [showToast]);
 
-  // Debounced auto-push whenever local dates/journals/photos/shared settings change
+  // Debounced auto-push: pulls & merges first so concurrent edits on two phones never overwrite each other
   useEffect(() => {
     if (!ready || !settings.pairCode || applyingRemoteRef.current) return;
     const code = settings.pairCode;
     const timer = setTimeout(() => {
       if (applyingRemoteRef.current) return;
-      void pushSharedManifest(code, stateRef.current, true);
+      void enqueueSync(async () => {
+        const pull = await pullAndMergeSnapshot(code);
+        if (!pull.reachable) return;
+        await ensurePhotoShardsUploaded(code, pull.merged.photos);
+        await pushSharedManifest(code, pull.merged);
+      });
     }, 550);
     return () => clearTimeout(timer);
   }, [
     ready,
     dates,
     journals,
-    photos.length,
+    photos,
     settings.pairCode,
     settings.partnerA,
     settings.partnerB,
@@ -548,53 +628,41 @@ export const CloudnestProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     settings.deletedDateIds?.length,
     settings.deletedJournalIds?.length,
     settings.deletedPhotoIds?.length,
+    enqueueSync,
+    ensurePhotoShardsUploaded,
+    pullAndMergeSnapshot,
   ]);
 
-  // Live SSE listener + periodic sync + visibility resume sync when paired
+  // Fast 7-second sync polling + app foreground / focus resume sync when paired
   useEffect(() => {
     const code = settings.pairCode;
     if (!ready || !code) return;
-    let closed = false;
-    let es: EventSource | null = null;
-    const myDeviceId = getOrCreateDeviceId();
 
-    void pullAndMergePair(code);
+    const runPull = () =>
+      enqueueSync(async () => {
+        await pullAndMergeSnapshot(code);
+      });
 
-    getNtfyTopicForCode(code).then((topic) => {
-      if (closed || typeof EventSource === 'undefined') return;
-      try {
-        es = new EventSource(getNtfySseUrl(topic));
-        es.onmessage = (ev) => {
-          try {
-            const payload = JSON.parse(ev.data);
-            const msg = payload?.message ? JSON.parse(payload.message) : null;
-            if (msg?.sender === myDeviceId) return;
-          } catch {}
-          void pullAndMergePair(code);
-        };
-      } catch {}
-    });
+    void runPull();
 
     const interval = setInterval(() => {
-      void pullAndMergePair(code);
-    }, 12000);
+      void runPull();
+    }, 7000);
 
     const onFocusOrVis = () => {
       if (document.visibilityState === 'visible') {
-        void pullAndMergePair(code);
+        void runPull();
       }
     };
     window.addEventListener('focus', onFocusOrVis);
     document.addEventListener('visibilitychange', onFocusOrVis);
 
     return () => {
-      closed = true;
-      es?.close();
       clearInterval(interval);
       window.removeEventListener('focus', onFocusOrVis);
       document.removeEventListener('visibilitychange', onFocusOrVis);
     };
-  }, [pullAndMergePair, ready, settings.pairCode]);
+  }, [enqueueSync, pullAndMergeSnapshot, ready, settings.pairCode]);
 
   // Auto-join pairing code from URL (?pair=...) or Android cloudnest://pair/... deep link
   useEffect(() => {

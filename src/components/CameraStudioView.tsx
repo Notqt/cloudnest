@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, RefreshCw, Sparkles, Timer, Upload, X } from 'lucide-react';
+import { Camera, RefreshCw, Sparkles, Timer, Trash2, Upload, X } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { useCloudnest } from '../context/CloudnestContext';
@@ -18,6 +18,8 @@ export const CameraStudioView: React.FC = () => {
     pendingCameraDateId,
     editingPhotoId,
     setEditingPhotoId,
+    deletePhotoMemory,
+    showToast,
   } = useCloudnest();
 
   const [cameraMode, setCameraMode] = useState<'regular' | 'polaroid'>('polaroid');
@@ -30,6 +32,7 @@ export const CameraStudioView: React.FC = () => {
   const [previewFilter, setPreviewFilter] = useState<PolaroidFilterId>('none');
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [confirmDeletePhotoId, setConfirmDeletePhotoId] = useState<string | null>(null);
   const [capturedForEdit, setCapturedForEdit] = useState<{
     dataUrl: string;
     mode: 'regular' | 'polaroid';
@@ -429,20 +432,79 @@ export const CameraStudioView: React.FC = () => {
             Saved Shots ({photos.length})
           </h3>
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-            {photos.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setEditingPhotoId(p.id)}
-                style={{ backgroundColor: tokens.bgSurface, borderColor: tokens.borderHairline }}
-                className="cursor-pointer overflow-hidden rounded-xl border text-left"
-              >
-                <img src={p.dataUrl} alt={p.fileName} className="aspect-square w-full object-cover" />
-                <div className="font-stamp truncate px-2 py-1 text-[9px] font-medium">
-                  {p.fileName}
+            {photos.map((p) => {
+              const confirming = confirmDeletePhotoId === p.id;
+              return (
+                <div
+                  key={p.id}
+                  style={{ backgroundColor: tokens.bgSurface, borderColor: tokens.borderHairline }}
+                  className="relative overflow-hidden rounded-xl border"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setEditingPhotoId(p.id)}
+                    className="block w-full cursor-pointer text-left"
+                  >
+                    <img
+                      src={p.dataUrl}
+                      alt={p.fileName}
+                      className="aspect-square w-full object-cover"
+                    />
+                  </button>
+                  <div className="flex items-center justify-between gap-1 px-2 py-1">
+                    <span className="font-stamp min-w-0 truncate text-[9px] font-medium">
+                      {p.fileName}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${p.fileName}`}
+                      onClick={() => setConfirmDeletePhotoId(confirming ? null : p.id)}
+                      style={{ color: tokens.inkMuted }}
+                      className="shrink-0 cursor-pointer rounded-md p-1 hover:text-[#9E1C32]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {confirming && (
+                    <div
+                      style={{
+                        backgroundColor: tokens.bgSurface,
+                        borderColor: tokens.borderStrong,
+                      }}
+                      className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 border p-2 text-center"
+                    >
+                      <span className="text-[11px] font-semibold">Delete photo?</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundFx.pinTap();
+                            deletePhotoMemory(p.id);
+                            setConfirmDeletePhotoId(null);
+                            showToast(`Removed ${p.fileName}`);
+                          }}
+                          className="cursor-pointer rounded-lg bg-[#9E1C32] px-2.5 py-1 text-[11px] font-semibold text-white"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeletePhotoId(null)}
+                          style={{
+                            backgroundColor: tokens.bgSurfaceAlt,
+                            color: tokens.inkPrimary,
+                          }}
+                          className="cursor-pointer rounded-lg px-2 py-1 text-[11px] font-semibold"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </button>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

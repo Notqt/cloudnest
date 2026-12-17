@@ -6,8 +6,7 @@ import type {
   PhotoMemory,
 } from '../types';
 
-const TEXTDB_BASE = 'https://textdb.dev/api/data';
-const NTFY_BASE = 'https://ntfy.sh';
+const SYNC_RELAY_URL = 'https://cloudnest-nest.vercel.app/api/sync';
 const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export interface SyncedPhotoMeta {
@@ -44,6 +43,12 @@ export interface SharedNestManifest {
     anniversaryDate: string;
     updatedAt: number;
   };
+}
+
+export interface FetchManifestResult {
+  reachable: boolean;
+  found: boolean;
+  manifest: SharedNestManifest | null;
 }
 
 export function getOrCreateDeviceId(): string {
@@ -122,7 +127,6 @@ async function deriveRoomMaterial(pairCode: string): Promise<{
     } catch {}
   }
 
-  // Deterministic non-secure context fallback hash
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   for (let i = 0; i < normalized.length; i++) {
@@ -183,16 +187,7 @@ async function unsealString(wrapped: string, aesKey: CryptoKey | null): Promise<
   return null;
 }
 
-export async function getNtfyTopicForCode(pairCode: string): Promise<string> {
-  const { roomHash } = await deriveRoomMaterial(pairCode);
-  return `cloudnest_sync_${roomHash}`;
-}
-
-export function getNtfySseUrl(topic: string): string {
-  return `${NTFY_BASE}/${topic}/sse`;
-}
-
-async function compressPhotoForSync(dataUrl: string, maxDim = 680): Promise<string> {
+async function compressPhotoForSync(dataUrl: string, maxDim = 760): Promise<string> {
   if (!dataUrl.startsWith('data:image')) return dataUrl;
   return new Promise((resolve) => {
     const img = new Image();
@@ -236,17 +231,25 @@ export async function pushPhotoShard(
   pairCode: string,
   photo: PhotoMemory
 ): Promise<boolean> {
+  if (!photo.dataUrl) return false;
   try {
     const { roomHash, aesKey } = await deriveRoomMaterial(pairCode);
     const compact = await compressPhotoForSync(photo.dataUrl);
     const sealed = await sealString(compact, aesKey);
-    const key = `cn_p_${roomHash}_${photo.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-    const res = await fetch(`${TEXTDB_BASE}/${key}`, {
+    const safeId = photo.id.replace(/[^a-zA-Z0-9_-]/g, '');
+    const res = await fetch(SYNC_RELAY_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: sealed,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        room: roomHash,
+        kind: 'photo',
+        photoId: safeId,
+        payload: sealed,
+      }),
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    return Boolean(data?.ok);
   } catch {
     return false;
   }
@@ -258,32 +261,54 @@ export async function pullPhotoShard(
 ): Promise<string | null> {
   try {
     const { roomHash, aesKey } = await deriveRoomMaterial(pairCode);
-    const key = `cn_p_${roomHash}_${photoId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-    const res = await fetch(`${TEXTDB_BASE}/${key}`);
+    const safeId = photoId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const res = await fetch(
+      `${SYNC_RELAY_URL}?room=${encodeURIComponent(roomHash)}&kind=photo&photoId=${encodeURIComponent(safeId)}&t=${Date.now()}`,
+      { cache: 'no-store' }
+    );
     if (!res.ok) return null;
-    const raw = (await res.text()).trim();
-    if (!raw) return null;
-    return await unsealString(raw, aesKey);
+    const data = await res.json().catch(() => null);
+    if (!data?.found || typeof data?.payload !== 'string') return null;
+    return await unsealString(data.payload, aesKey);
   } catch {
     return null;
   }
 }
 
-export async function fetchSharedManifest(pairCode: string): Promise<SharedNestManifest | null> {
+export async function fetchSharedManifestResult(
+  pairCode: string
+): Promise<FetchManifestResult> {
   try {
     const { roomHash, aesKey } = await deriveRoomMaterial(pairCode);
-    const res = await fetch(`${TEXTDB_BASE}/cn_r_${roomHash}`);
-    if (!res.ok) return null;
-    const text = (await res.text()).trim();
-    if (!text) return null;
-    const plain = await unsealString(text, aesKey);
-    if (!plain) return null;
+    const res = await fetch(
+      `${SYNC_RELAY_URL}?room=${encodeURIComponent(roomHash)}&kind=manifest&t=${Date.now()}`,
+      { cache: 'no-store' }
+    );
+    if (!res.ok) return { reachable: false, found: false, manifest: null };
+    const data = await res.json().catch(() => null);
+    if (!data?.ok) return { reachable: false, found: false, manifest: null };
+    if (!data.found || typeof data.payload !== 'string') {
+      return { reachable: true, found: false, manifest: null };
+    }
+    const plain = await unsealString(data.payload, aesKey);
+    if (!plain) return { reachable: true, found: false, manifest: null };
     const parsed = JSON.parse(plain);
-    if (!parsed || typeof parsed !== 'object') return null;
-    return parsed as SharedNestManifest;
+    if (!parsed || typeof parsed !== 'object') {
+      return { reachable: true, found: false, manifest: null };
+    }
+    return {
+      reachable: true,
+      found: true,
+      manifest: parsed as SharedNestManifest,
+    };
   } catch {
-    return null;
+    return { reachable: false, found: false, manifest: null };
   }
+}
+
+export async function fetchSharedManifest(pairCode: string): Promise<SharedNestManifest | null> {
+  const res = await fetchSharedManifestResult(pairCode);
+  return res.manifest;
 }
 
 export async function pushSharedManifest(
@@ -293,14 +318,13 @@ export async function pushSharedManifest(
     journals: JournalEntry[];
     photos: PhotoMemory[];
     settings: CloudnestSettings;
-  },
-  notifyLive = true
+  }
 ): Promise<boolean> {
   try {
     const { roomHash, aesKey } = await deriveRoomMaterial(pairCode);
     const deviceId = getOrCreateDeviceId();
     const manifest: SharedNestManifest = {
-      version: 1,
+      version: 2,
       updatedAt: Date.now(),
       senderDeviceId: deviceId,
       dates: state.dates,
@@ -319,21 +343,18 @@ export async function pushSharedManifest(
     };
 
     const sealed = await sealString(JSON.stringify(manifest), aesKey);
-    const res = await fetch(`${TEXTDB_BASE}/cn_r_${roomHash}`, {
+    const res = await fetch(SYNC_RELAY_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: sealed,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        room: roomHash,
+        kind: 'manifest',
+        payload: sealed,
+      }),
     });
     if (!res.ok) return false;
-
-    if (notifyLive) {
-      void fetch(`${NTFY_BASE}/cloudnest_sync_${roomHash}`, {
-        method: 'POST',
-        mode: 'no-cors',
-        body: JSON.stringify({ sender: deviceId, ts: manifest.updatedAt }),
-      }).catch(() => {});
-    }
-    return true;
+    const data = await res.json().catch(() => null);
+    return Boolean(data?.ok);
   } catch {
     return false;
   }
@@ -387,10 +408,14 @@ export async function mergeWithRemoteManifest(
     ...(remote.deletedPhotoIds || []),
   ]);
 
-  const mergedDates = mergeByUpdatedAt(local.dates, remote.dates || [], deletedDates);
+  const rawMergedDates = mergeByUpdatedAt(local.dates, remote.dates || [], deletedDates);
+  const mergedDates = rawMergedDates.map((d) => {
+    const filteredIds = (d.photoIds || []).filter((pid) => !deletedPhotos.has(pid));
+    return filteredIds.length === (d.photoIds || []).length ? d : { ...d, photoIds: filteredIds };
+  });
   const mergedJournals = mergeByUpdatedAt(local.journals, remote.journals || [], deletedJournals);
 
-  // Merge photo metadata & download any photo shards missing locally
+  // Merge photo metadata & download any missing/updated photo shards from relay
   const localPhotoMap = new Map(local.photos.map((p) => [p.id, p]));
   const mergedPhotoMap = new Map<string, PhotoMemory>();
   for (const p of local.photos) {
@@ -404,11 +429,8 @@ export async function mergeWithRemoteManifest(
       mergedPhotoMap.set(rMeta.id, existing);
       continue;
     }
-    let dataUrl = existing?.dataUrl || '';
-    if (!dataUrl || (rMeta.updatedAt || 0) > (existing?.updatedAt || 0)) {
-      const downloaded = await pullPhotoShard(pairCode, rMeta.id);
-      if (downloaded) dataUrl = downloaded;
-    }
+    const downloaded = await pullPhotoShard(pairCode, rMeta.id);
+    const dataUrl = downloaded || existing?.dataUrl || '';
     if (dataUrl) {
       mergedPhotoMap.set(rMeta.id, {
         ...rMeta,

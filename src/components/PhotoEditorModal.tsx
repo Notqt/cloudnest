@@ -10,6 +10,7 @@ import {
   Sliders,
   Sparkles,
   Sticker,
+  Trash2,
   Type,
   Undo2,
   X,
@@ -73,6 +74,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
     tokens,
     savePhotoMemory,
     updatePhotoMemory,
+    deletePhotoMemory,
     setIsModalOpen,
     showToast,
   } = useCloudnest();
@@ -121,6 +123,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
   );
   const [previewUrl, setPreviewUrl] = useState<string>(initialRawDataUrl);
   const [isSaving, setIsSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const draggingStickerRef = useRef<{ id: string; startX: number; startY: number; ox: number; oy: number } | null>(
@@ -346,6 +349,32 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {existingPhoto && (
+            confirmDelete ? (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFx.pinTap();
+                  deletePhotoMemory(existingPhoto.id);
+                  showToast(`Removed ${existingPhoto.fileName}`);
+                  onClose();
+                }}
+                className="cursor-pointer rounded-full bg-[#9E1C32] px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                Delete
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="Delete photo"
+                onClick={() => setConfirmDelete(true)}
+                style={{ borderColor: tokens.borderHairline, color: '#9E1C32' }}
+                className="cursor-pointer rounded-full border p-2"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )
+          )}
           <button
             type="button"
             aria-label="Download image"

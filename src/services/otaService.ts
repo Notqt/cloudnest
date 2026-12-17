@@ -18,6 +18,7 @@ export interface OtaManifest {
 export interface InstalledVersionState {
   nativeVersionCode: number;
   nativeVersionName: string;
+  runningVersionName: string;
   activeBuildId: string;
   isUsingOtaBundle: boolean;
 }
@@ -41,10 +42,12 @@ export function normalizeGithubRepo(raw?: string): string {
 }
 
 export function getBundledVersionInfo(): InstalledVersionState {
+  const ver = typeof __CLOUDNEST_APP_VERSION__ !== 'undefined' ? __CLOUDNEST_APP_VERSION__ : '1.2.0';
   return {
     nativeVersionCode: 2,
-    nativeVersionName: typeof __CLOUDNEST_APP_VERSION__ !== 'undefined' ? __CLOUDNEST_APP_VERSION__ : '1.1.0',
-    activeBuildId: typeof __CLOUDNEST_BUILD_ID__ !== 'undefined' ? __CLOUDNEST_BUILD_ID__ : '1.1.0',
+    nativeVersionName: ver,
+    runningVersionName: ver,
+    activeBuildId: typeof __CLOUDNEST_BUILD_ID__ !== 'undefined' ? __CLOUDNEST_BUILD_ID__ : '1.2.0',
     isUsingOtaBundle: false,
   };
 }
@@ -54,11 +57,18 @@ export async function getInstalledVersion(): Promise<InstalledVersionState> {
   if (!Capacitor.isNativePlatform()) return base;
   try {
     const info = await CloudnestNativeBridge.getInstalledBundleInfo();
+    const otaBuildId = (info.otaBuildId || '').trim();
+    const nativeVersionName = info.nativeVersionName || base.nativeVersionName;
+    const runningVersionName =
+      compareSemver(base.runningVersionName, nativeVersionName) > 0
+        ? base.runningVersionName
+        : nativeVersionName;
     return {
       nativeVersionCode: info.nativeVersionCode || base.nativeVersionCode,
-      nativeVersionName: info.nativeVersionName || base.nativeVersionName,
-      activeBuildId: (info.otaBuildId || '').trim() || base.activeBuildId,
-      isUsingOtaBundle: Boolean((info.otaBuildId || '').trim()),
+      nativeVersionName,
+      runningVersionName,
+      activeBuildId: otaBuildId || base.activeBuildId,
+      isUsingOtaBundle: Boolean(otaBuildId),
     };
   } catch {
     return base;
@@ -158,7 +168,7 @@ export async function checkForGithubOtaUpdate(rawRepo?: string): Promise<OtaChec
   }
 
   const builtAt = typeof __CLOUDNEST_BUILD_TIME__ !== 'undefined' ? __CLOUDNEST_BUILD_TIME__ : 0;
-  const newerSemver = compareSemver(manifest.versionName, installed.nativeVersionName) > 0;
+  const newerSemver = compareSemver(manifest.versionName, installed.runningVersionName) > 0;
   const newerReleaseTime =
     typeof manifest.releasedAt === 'number' && !installed.isUsingOtaBundle
       ? manifest.releasedAt > builtAt

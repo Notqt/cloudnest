@@ -436,7 +436,7 @@ export const HouseAndSettingsView: React.FC = () => {
             }}
             className="font-stamp rounded-md px-2 py-0.5 text-[10px] font-medium"
           >
-            v{installedVer?.nativeVersionName || '1.1.0'}
+            v{installedVer?.runningVersionName || '1.2.0'}
             {installedVer?.isUsingOtaBundle ? ' · OTA' : ''}
           </span>
         </div>
