@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root_4x2"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_card_bg"
+    android:orientation="horizontal"
+    android:padding="10dp"
+    android:gravity="center_vertical">
+
+    <!-- Left: Animated Mini House with walking/playing Penggay & Cloud -->
+    <ViewFlipper
+        android:id="@+id/widget_house_flipper"
+        android:layout_width="136dp"
+        android:layout_height="match_parent"
+        android:autoStart="true"
+        android:flipInterval="650">
+        <ImageView android:id="@+id/widget_house_f0" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="Mini house frame 1" />
+        <ImageView android:id="@+id/widget_house_f1" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="Mini house frame 2" />
+        <ImageView android:id="@+id/widget_house_f2" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="Mini house frame 3" />
+        <ImageView android:id="@+id/widget_house_f3" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="Mini house frame 4" />
+        <ImageView android:id="@+id/widget_house_f4" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="Mini house frame 5" />
+        <ImageView android:id="@+id/widget_house_f5" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="Mini house frame 6" />
+    </ViewFlipper>
+
+    <!-- Right: Automatic Daily Random Memory -->
+    <LinearLayout
+        android:id="@+id/widget_note_container"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/widget_note_bg"
+        android:orientation="vertical"
+        android:padding="10dp"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/widget_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/widget_burgundy_pill"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:text="TODAY'S MOMENT"
+            android:textColor="#FFF9F3"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_pinned_note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:text="Pin your first memory"
+            android:textColor="#2A1217"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_house_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Playing"
+            android:textColor="#6B1D2F"
+            android:textSize="10sp" />
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,12 @@
+node_modules
+dist
+ota-out
+.env
+.env.local
+.env.*.local
+android/.gradle
+android/build
+android/app/build
+android/app/src/main/assets/public
+*.apk
+.DS_Store

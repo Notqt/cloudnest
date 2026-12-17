@@ -1,0 +1,17 @@
+{
+  "name": "Cloudnest",
+  "short_name": "Cloudnest",
+  "description": "Our cozy burgundy memory nest — date & food board, Polaroid studio, coquette journal, and Penggay & Cloud.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FAF4EC",
+  "theme_color": "#6B1D2F",
+  "icons": [
+    {
+      "src": "./branding/cloud-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

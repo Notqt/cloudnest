@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Cloudnest</string>
+    <string name="title_activity_main">Cloudnest</string>
+    <string name="package_name">com.cloudnest.app</string>
+    <string name="custom_url_scheme">com.cloudnest.app</string>
+    <string name="widget_4x2_desc">Penggay &amp; Cloud Mini House + Pinned Note (4×2)</string>
+    <string name="widget_4x4_desc">Cloudnest Date Notes, Mini Photo &amp; Mini House (4×4)</string>
+</resources>

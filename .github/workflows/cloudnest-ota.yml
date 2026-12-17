@@ -1,0 +1,57 @@
+name: Cloudnest Live OTA Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Release notes shown inside Cloudnest when updating
+        required: false
+        default: New visual polish and Cloudnest improvements.
+
+permissions:
+  contents: write
+
+jobs:
+  publish-ota:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production web bundle
+        env:
+          VITE_GITHUB_OTA_REPO: ${{ github.repository }}
+          CLOUDNEST_BUILD_ID: ${{ github.run_number }}-${{ github.sha }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VITE_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          npm run build
+
+      - name: Package OTA zip & manifest
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CLOUDNEST_BUILD_ID: ${{ github.run_number }}-${{ github.sha }}
+          OTA_NOTES: ${{ github.event.inputs.notes || github.event.head_commit.message }}
+        run: node scripts/build-ota-bundle.mjs
+
+      - name: Publish OTA assets to latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ota-latest
+          name: Cloudnest Live Update (${{ github.run_number }})
+          make_latest: true
+          files: |
+            ota-out/cloudnest-ota-bundle.zip
+            ota-out/cloudnest-ota-manifest.json
