@@ -129,10 +129,14 @@ export async function checkForGithubOtaUpdate(rawRepo?: string): Promise<OtaChec
     return { status: 'error', repo, installed, error: 'Offline' };
   }
 
+  // On web browsers, upgrades reload directly from hosting; OTA zip checks only run inside native APK
+  if (!Capacitor.isNativePlatform()) {
+    return { status: 'up-to-date', repo, installed };
+  }
+
   const stamp = Date.now();
   const candidates = [
     `https://github.com/${repo}/releases/latest/download/cloudnest-ota-manifest.json?t=${stamp}`,
-    `https://raw.githubusercontent.com/${repo}/main/public/ota-manifest.json?t=${stamp}`,
   ];
 
   let manifest: OtaManifest | null = null;

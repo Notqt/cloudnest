@@ -329,6 +329,7 @@ export async function pushSharedManifest(
     if (notifyLive) {
       void fetch(`${NTFY_BASE}/cloudnest_sync_${roomHash}`, {
         method: 'POST',
+        mode: 'no-cors',
         body: JSON.stringify({ sender: deviceId, ts: manifest.updatedAt }),
       }).catch(() => {});
     }
